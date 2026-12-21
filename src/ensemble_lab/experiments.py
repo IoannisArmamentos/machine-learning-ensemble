@@ -2,7 +2,7 @@
 
 Each driver evaluates its models with the shared CV engine and caches every
 (dataset, model) result. ``force=True`` recomputes everything from scratch.
-Usage from a shell:  python -m ensemble_lab.experiments {q1,q2,q3} [--force]
+Usage from a shell:  python -m ensemble_lab.experiments {q1,q2,q3,q4} [--force]
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from scipy.stats import kendalltau, spearmanr
 from sklearn.datasets import make_classification
@@ -20,7 +21,7 @@ from .cache import cache_key, cached, is_cached
 from .config import PROJECT_ROOT, Config, load_config
 from .data import REAL_DATASETS, load_dataset
 from .evaluation import CVResult, run_repeated_cv, summary_table
-from .stats import compare_best_vs_rest, fold_size_ratio
+from .stats import compare_best_vs_rest, corrected_repeated_cv_ttest, fold_size_ratio, holm
 
 TABLES_DIR = PROJECT_ROOT / "results" / "tables"
 FIGURES_DIR = PROJECT_ROOT / "results" / "figures"
@@ -283,6 +284,11 @@ def q3(config: Config | None = None, force: bool = False,
     return sweep("bagging", config, force, n_jobs)
 
 
+def q4(config: Config | None = None, force: bool = False,
+       n_jobs: int | None = None) -> dict[str, list[CVResult]]:
+    return sweep("random_subspace", config, force, n_jobs)
+
+
 def sweep_table(results: dict[str, list[CVResult]]) -> pd.DataFrame:
     """Long table: one row per (dataset, base, n_estimators)."""
     rows = []
@@ -367,6 +373,78 @@ def write_sweep_outputs(kind: str, results: dict[str, list[CVResult]],
     return figs
 
 
+def sweep_comparison(bagging: dict[str, list[CVResult]],
+                     subspace: dict[str, list[CVResult]]) -> pd.DataFrame:
+    """Random Subspace minus Bagging macro-F1 for every (dataset, base, n)."""
+    b = sweep_table(bagging).set_index(["dataset", "base", "n_estimators"])
+    r = sweep_table(subspace).set_index(["dataset", "base", "n_estimators"])
+    out = pd.DataFrame({"bagging_macro_f1": b["macro_f1_mean"],
+                        "subspace_macro_f1": r["macro_f1_mean"]})
+    out["subspace_minus_bagging"] = out["subspace_macro_f1"] - out["bagging_macro_f1"]
+    out["bagging_fit_predict_s"] = b["fit_predict_time_s"]
+    out["subspace_fit_predict_s"] = r["fit_predict_time_s"]
+    return out.reset_index()
+
+
+def sweep_comparison_summary(comparison: pd.DataFrame) -> pd.DataFrame:
+    g = comparison.groupby(["dataset", "base"], sort=False)
+    return pd.DataFrame({
+        "mean_diff": g["subspace_minus_bagging"].mean(),
+        "diff_n20": g.apply(lambda x: x.loc[x["n_estimators"] == 20,
+                                            "subspace_minus_bagging"].iloc[0]),
+        "sizes_subspace_better": g["subspace_minus_bagging"].apply(lambda x: int((x > 0).sum())),
+        "n_sizes": g.size(),
+        "time_ratio_n20": g.apply(lambda x: (x["subspace_fit_predict_s"] / x["bagging_fit_predict_s"])
+                                  [x["n_estimators"] == 20].iloc[0]),
+    }).reset_index()
+
+
+def sweep_significance(subspace: dict[str, list[CVResult]], bagging: dict[str, list[CVResult]],
+                       q1_results: dict[str, list[CVResult]], n: int = 20,
+                       alpha: float = 0.05) -> pd.DataFrame:
+    """Corrected repeated-CV t-tests on the 100 paired fold macro-F1 values at a fixed,
+    pre-specified ensemble size ``n``: Random Subspace vs Bagging and Random Subspace vs
+    the single base learner (Q1). Holm correction within each family of 9 tests."""
+    rows = []
+    for name in subspace:
+        rs = {r.model: r for r in subspace[name]}
+        bg = {r.model: r for r in bagging[name]}
+        single = {r.model: r for r in q1_results[name]}
+        for base in SWEEP_BASES:
+            a = rs[f"{base}_n{n}"]
+            ratio = fold_size_ratio(a.folds)
+            for family, other in (("subspace_vs_bagging", bg[f"{base}_n{n}"]),
+                                  ("subspace_vs_single", single[base])):
+                if a.meta["splits_hash"] != other.meta["splits_hash"]:
+                    raise RuntimeError("comparison requires identical CV splits")
+                t, p = corrected_repeated_cv_ttest(a.fold_scores(), other.fold_scores(), ratio)
+                rows.append({"family": family, "dataset": name, "base": base, "n": n,
+                             "mean_diff": float(np.mean(a.fold_scores() - other.fold_scores())),
+                             "t": t, "p": p})
+    df = pd.DataFrame(rows)
+    df["p_holm"] = df.groupby("family")["p"].transform(lambda p: holm(p.to_numpy()))
+    df["significant"] = df["p_holm"] < alpha
+    return df
+
+
+def write_sweep_comparison(subspace, bagging, q1_results, tables_dir: Path = TABLES_DIR):
+    tables_dir.mkdir(parents=True, exist_ok=True)
+    comparison = sweep_comparison(bagging, subspace)
+    summary = sweep_comparison_summary(comparison)
+    sig = sweep_significance(subspace, bagging, q1_results)
+    comparison.to_csv(tables_dir / "q4_vs_q3_by_size.csv", index=False)
+    summary.to_csv(tables_dir / "q4_vs_q3_summary.csv", index=False)
+    sig.to_csv(tables_dir / "q4_significance_n20.csv", index=False)
+    (tables_dir / "q4_vs_q3_summary.md").write_text(to_markdown(summary.assign(
+        mean_diff=summary["mean_diff"].map("{:+.4f}".format),
+        diff_n20=summary["diff_n20"].map("{:+.4f}".format),
+        time_ratio_n20=summary["time_ratio_n20"].map("{:.2f}".format))))
+    (tables_dir / "q4_significance_n20.md").write_text(to_markdown(sig.assign(
+        mean_diff=sig["mean_diff"].map("{:+.4f}".format), t=sig["t"].map("{:.3f}".format),
+        p=sig["p"].map("{:.3g}".format), p_holm=sig["p_holm"].map("{:.3g}".format))))
+    return comparison, summary, sig
+
+
 def fingerprints(results: dict[str, list[CVResult]]) -> dict[tuple[str, str], str]:
     """Deterministic fingerprint per (dataset, model); times excluded."""
     return {(r.dataset, r.model): r.fingerprint() for res in results.values() for r in res}
@@ -374,13 +452,23 @@ def fingerprints(results: dict[str, list[CVResult]]) -> dict[tuple[str, str], st
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if not args or args[0] not in ("q1", "q2", "q3"):
-        sys.exit("usage: python -m ensemble_lab.experiments {q1,q2,q3} [--force]")
+    if not args or args[0] not in ("q1", "q2", "q3", "q4"):
+        sys.exit("usage: python -m ensemble_lab.experiments {q1,q2,q3,q4} [--force]")
     if args[0] == "q1":
         res = q1(force="--force" in args)
         write_q1_tables(res)
         for name, r in res.items():
             print(f"\n== {name} ==\n{q1_formatted(q1_table(r)).to_string(index=False)}")
+    elif args[0] == "q4":
+        import matplotlib
+        matplotlib.use("Agg")
+        res = q4(force="--force" in args)
+        write_sweep_outputs("random_subspace", res, q1())
+        _, summ, sig = write_sweep_comparison(res, q3(), q1())
+        print(sweep_summary_formatted(sweep_summary(sweep_table(res), single_baselines(q1())))
+              .to_string(index=False))
+        print(summ.to_string(index=False))
+        print(sig.to_string(index=False))
     elif args[0] == "q3":
         import matplotlib
         matplotlib.use("Agg")

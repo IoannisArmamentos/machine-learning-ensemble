@@ -1,0 +1,20 @@
+| family | dataset | base | n | mean_diff | t | p | p_holm | significant |
+|---|---|---|---|---|---|---|---|---|
+| subspace_vs_bagging | wine | CART | 20 | +0.0182 | 1.372 | 0.173 | 1 | False |
+| subspace_vs_single | wine | CART | 20 | +0.0818 | 4.476 | 2.03e-05 | 0.000183 | True |
+| subspace_vs_bagging | wine | kNN | 20 | +0.0188 | 1.320 | 0.19 | 1 | False |
+| subspace_vs_single | wine | kNN | 20 | +0.0188 | 1.320 | 0.19 | 0.95 | False |
+| subspace_vs_bagging | wine | SVM | 20 | -0.0027 | -0.219 | 0.827 | 1 | False |
+| subspace_vs_single | wine | SVM | 20 | +0.0158 | 1.109 | 0.27 | 0.95 | False |
+| subspace_vs_bagging | breast_cancer | CART | 20 | +0.0029 | 0.312 | 0.756 | 1 | False |
+| subspace_vs_single | breast_cancer | CART | 20 | +0.0358 | 3.498 | 0.000705 | 0.00493 | True |
+| subspace_vs_bagging | breast_cancer | kNN | 20 | +0.0170 | 2.359 | 0.0203 | 0.183 | False |
+| subspace_vs_single | breast_cancer | kNN | 20 | +0.0175 | 2.538 | 0.0127 | 0.0762 | False |
+| subspace_vs_bagging | breast_cancer | SVM | 20 | +0.0017 | 0.350 | 0.727 | 1 | False |
+| subspace_vs_single | breast_cancer | SVM | 20 | +0.0025 | 0.471 | 0.639 | 1 | False |
+| subspace_vs_bagging | digits8 | CART | 20 | +0.0180 | 1.799 | 0.075 | 0.6 | False |
+| subspace_vs_single | digits8 | CART | 20 | +0.0564 | 4.142 | 7.24e-05 | 0.00058 | True |
+| subspace_vs_bagging | digits8 | kNN | 20 | -0.0031 | -0.391 | 0.697 | 1 | False |
+| subspace_vs_single | digits8 | kNN | 20 | -0.0023 | -0.289 | 0.773 | 1 | False |
+| subspace_vs_bagging | digits8 | SVM | 20 | -0.0203 | -1.531 | 0.129 | 0.902 | False |
+| subspace_vs_single | digits8 | SVM | 20 | -0.0150 | -1.217 | 0.227 | 0.95 | False |
