@@ -62,5 +62,5 @@ def test_notebooks_use_package_code(nb):
     code = "\n".join("".join(c["source"]) for c in cells if c["cell_type"] == "code")
     assert "from ensemble_lab" in code
     for forbidden in ("RepeatedStratifiedKFold", "StandardScaler", "Classifier(", ".fit(",
-                      "f1_score", "ttest", "SVC("):
+                      "f1_score", "ttest", "SVC(", "roc_curve", "roc_auc_score", "mannwhitneyu"):
         assert forbidden not in code, forbidden
