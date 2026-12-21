@@ -2,7 +2,7 @@
 
 Each driver evaluates its models with the shared CV engine and caches every
 (dataset, model) result. ``force=True`` recomputes everything from scratch.
-Usage from a shell:  python -m ensemble_lab.experiments {q1,q2} [--force]
+Usage from a shell:  python -m ensemble_lab.experiments {q1,q2,q3} [--force]
 """
 
 from __future__ import annotations
@@ -246,6 +246,127 @@ def write_q2_outputs(res: Q2Result, tables_dir: Path = TABLES_DIR,
     return fig
 
 
+# --- Q3 / Q4: ensemble-size sweeps ----------------------------------------------
+
+SWEEP_BASES = ("CART", "kNN", "SVM")
+SWEEP_SIZES = tuple(range(2, 21))
+SWEEP_EXPERIMENTS = {"bagging": "q3", "random_subspace": "q4"}
+SWEEP_LABELS = {"bagging": "Bagging", "random_subspace": "Random Subspace"}
+
+
+def sweep_jobs(kind: str, seed: int, sizes=SWEEP_SIZES) -> list[tuple]:
+    """(dataset, '<base>_n<size>', estimator) for every configuration of the sweep."""
+    jobs = []
+    for name in REAL_DATASETS:
+        ds = load_dataset(name)
+        jobs += [(ds, f"{base}_n{n}", models.sweep_model(kind, base, n, seed))
+                 for base in SWEEP_BASES for n in sizes]
+    return jobs
+
+
+def sweep(kind: str, config: Config | None = None, force: bool = False,
+          n_jobs: int | None = None, sizes=SWEEP_SIZES) -> dict[str, list[CVResult]]:
+    """{bagging -> Q3, random_subspace -> Q4}: 3 datasets x 3 base learners x n = 2..20.
+    Result model names are '<base>_n<size>'. All results are cached individually.
+    ``sizes`` exists for fast tests; the assignment uses the default 2..20."""
+    cfg = _config(config, n_jobs)
+    jobs = sweep_jobs(kind, cfg.seed, sizes)
+    flat = _evaluate_all(cfg, SWEEP_EXPERIMENTS[kind], jobs, force)
+    out: dict[str, list[CVResult]] = {name: [] for name in REAL_DATASETS}
+    for r in flat:
+        out[r.dataset].append(r)
+    return out
+
+
+def q3(config: Config | None = None, force: bool = False,
+       n_jobs: int | None = None) -> dict[str, list[CVResult]]:
+    return sweep("bagging", config, force, n_jobs)
+
+
+def sweep_table(results: dict[str, list[CVResult]]) -> pd.DataFrame:
+    """Long table: one row per (dataset, base, n_estimators)."""
+    rows = []
+    for name, res in results.items():
+        for r in res:
+            base, n = r.model.rsplit("_n", 1)
+            rows.append({"dataset": name, "base": base, "n_estimators": int(n),
+                         **{k: v for k, v in r.summary().items() if k not in ("dataset", "model")}})
+    return pd.DataFrame(rows)
+
+
+def single_baselines(q1_results: dict[str, list[CVResult]]) -> pd.DataFrame:
+    """Q1 macro/micro-F1 of the single base learners (the dashed lines)."""
+    rows = [{"dataset": name, "base": r.model, **{k: r.summary()[k] for k in (
+                "macro_f1_mean", "macro_f1_std", "micro_f1_mean", "micro_f1_std")}}
+            for name, res in q1_results.items() for r in res if r.model in SWEEP_BASES]
+    return pd.DataFrame(rows)
+
+
+def sweep_summary(table: pd.DataFrame, baselines: pd.DataFrame) -> pd.DataFrame:
+    """Per (dataset, base): single learner vs ensemble at n = 2, 10, 20, best n, and the
+    number of sizes at which the ensemble beats the single learner."""
+    rows = []
+    base_idx = baselines.set_index(["dataset", "base"])
+    for (name, base), g in table.groupby(["dataset", "base"], sort=False):
+        g = g.set_index("n_estimators").sort_index()
+        single = base_idx.loc[(name, base), "macro_f1_mean"]
+        best_n = int(g["macro_f1_mean"].idxmax())
+        odd, even = g.loc[g.index % 2 == 1, "macro_f1_mean"], g.loc[g.index % 2 == 0, "macro_f1_mean"]
+        def at(n):
+            return g["macro_f1_mean"].get(n, float("nan"))
+        rows.append({
+            "dataset": name, "base": base, "single_macro_f1": single,
+            "n2": at(2), "n10": at(10), "n20": at(20),
+            "best_n": best_n, "best_macro_f1": g.loc[best_n, "macro_f1_mean"],
+            "gain_n20": at(20) - single,
+            "gain_best": g.loc[best_n, "macro_f1_mean"] - single,
+            "n_sizes": len(g),
+            "sizes_above_single": int((g["macro_f1_mean"] > single).sum()),
+            "mean_odd_minus_even": float(odd.mean() - even.mean()),
+            "fit_predict_time_s_n20": g["fit_predict_time_s"].get(20, float("nan")),
+        })
+    return pd.DataFrame(rows)
+
+
+def sweep_summary_formatted(summary: pd.DataFrame) -> pd.DataFrame:
+    f4 = "{:.4f}".format
+    return pd.DataFrame({
+        "dataset": summary["dataset"], "base": summary["base"],
+        "single (Q1)": summary["single_macro_f1"].map(f4),
+        "n=2": summary["n2"].map(f4), "n=10": summary["n10"].map(f4),
+        "n=20": summary["n20"].map(f4),
+        "best n": summary["best_n"], "best": summary["best_macro_f1"].map(f4),
+        "gain n=20": summary["gain_n20"].map("{:+.4f}".format),
+        "sizes > single": [f"{a}/{b}" for a, b in zip(summary["sizes_above_single"],
+                                                      summary["n_sizes"])],
+        "odd − even": summary["mean_odd_minus_even"].map("{:+.4f}".format),
+    })
+
+
+def write_sweep_outputs(kind: str, results: dict[str, list[CVResult]],
+                        q1_results: dict[str, list[CVResult]],
+                        tables_dir: Path = TABLES_DIR, figures_dir: Path = FIGURES_DIR) -> dict:
+    """CSV/Markdown tables and one PNG per dataset. Returns {dataset: figure}."""
+    q = SWEEP_EXPERIMENTS[kind]
+    tables_dir.mkdir(parents=True, exist_ok=True)
+    table = sweep_table(results)
+    baselines = single_baselines(q1_results)
+    summary = sweep_summary(table, baselines)
+    table.to_csv(tables_dir / f"{q}_{kind}_sweep.csv", index=False)
+    baselines.to_csv(tables_dir / f"{q}_single_baselines.csv", index=False)
+    summary.to_csv(tables_dir / f"{q}_summary.csv", index=False)
+    (tables_dir / f"{q}_summary.md").write_text(to_markdown(sweep_summary_formatted(summary)))
+    figs = {}
+    for name in results:
+        b = baselines[baselines["dataset"] == name].set_index("base")["macro_f1_mean"].to_dict()
+        fig = plotting.plot_sweep(
+            table[table["dataset"] == name], b, label_prefix=f"{SWEEP_LABELS[kind]} +",
+            title=f"{name} — {SWEEP_LABELS[kind]}: macro-F1 vs number of base estimators")
+        plotting.save(fig, figures_dir / f"{q}_{kind}_{name}.png")
+        figs[name] = fig
+    return figs
+
+
 def fingerprints(results: dict[str, list[CVResult]]) -> dict[tuple[str, str], str]:
     """Deterministic fingerprint per (dataset, model); times excluded."""
     return {(r.dataset, r.model): r.fingerprint() for res in results.values() for r in res}
@@ -253,13 +374,20 @@ def fingerprints(results: dict[str, list[CVResult]]) -> dict[tuple[str, str], st
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if not args or args[0] not in ("q1", "q2"):
-        sys.exit("usage: python -m ensemble_lab.experiments {q1,q2} [--force]")
+    if not args or args[0] not in ("q1", "q2", "q3"):
+        sys.exit("usage: python -m ensemble_lab.experiments {q1,q2,q3} [--force]")
     if args[0] == "q1":
         res = q1(force="--force" in args)
         write_q1_tables(res)
         for name, r in res.items():
             print(f"\n== {name} ==\n{q1_formatted(q1_table(r)).to_string(index=False)}")
+    elif args[0] == "q3":
+        import matplotlib
+        matplotlib.use("Agg")
+        res = q3(force="--force" in args)
+        write_sweep_outputs("bagging", res, q1())
+        print(sweep_summary_formatted(sweep_summary(sweep_table(res), single_baselines(q1())))
+              .to_string(index=False))
     else:
         import matplotlib
         matplotlib.use("Agg")
