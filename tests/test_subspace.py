@@ -50,11 +50,14 @@ def test_full_grid_and_footnote2_configuration():
 def test_members_use_all_samples_and_half_the_features(dataset, n_features):
     ds = load_dataset(dataset)
     rs = models.random_subspace(models.cart(13), 5, 13).fit(ds.X, ds.y)
-    subsets = [tuple(sorted(f)) for f in rs.estimators_features_]
+    assert len(rs.estimators_features_) == 5
     for feats, samples in zip(rs.estimators_features_, rs.estimators_samples_):
-        assert len(feats) == n_features // 2 == len(set(feats))  # without replacement
+        # each member: floor(d/2) features drawn WITHOUT replacement -> no duplicate within it.
+        # Different members are drawn independently and may legitimately share a subset,
+        # so no uniqueness across members is required.
+        assert len(feats) == n_features // 2 == len(set(feats))
+        assert ((feats >= 0) & (feats < n_features)).all()
         np.testing.assert_array_equal(np.sort(samples), np.arange(len(ds.y)))  # all rows, once
-    assert len(set(subsets)) == 5  # members differ only through their feature subsets
 
 
 def test_same_splits_as_q1_and_q3(runs):
