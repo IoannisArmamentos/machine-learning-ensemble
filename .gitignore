@@ -1,0 +1,36 @@
+# --- Local planning / assistant files (kept locally, never published) ---
+PLAN.md
+REQUIREMENTS.md
+AGENTS.md
+CLAUDE.md
+.claude/
+.mcp.json
+
+# --- Assignment PDFs and supplementary papers (not redistributable) ---
+docs/
+*.pdf
+
+# --- IDE / environment ---
+.idea/
+*.iml
+.venv/
+.env
+.env.*
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- Experiment caches and temporary files ---
+results/cache/
+*.tmp
+*.log
+~$*
+.~lock.*

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ensemble-lab"
+version = "0.1.0"
+description = "Assignment 4 - Ensemble Learning experiments (scikit-learn)"
+requires-python = ">=3.14"
+# Exact verified versions are pinned in requirements.txt.
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas",
+    "scikit-learn",
+    "joblib",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "jupyterlab", "ipykernel", "nbconvert", "nbformat"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["smoke: end-to-end runs on real datasets with reduced repetitions"]
+addopts = "-m 'not smoke'"

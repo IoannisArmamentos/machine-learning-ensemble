@@ -1,0 +1,16 @@
+# Experiment configuration (read by ensemble_lab.config.load_config)
+
+# Last 2 digits of the registration number (AM), confirmed.
+seed = 13
+seed_confirmed = true
+
+# Repeated stratified k-fold CV (assignment: k = 10, N = 10 for all experiments)
+n_splits = 10
+n_repeats = 10
+
+# Parallel workers over CV folds (-1 = all cores, 1 = sequential).
+# Estimators themselves always run single-threaded to avoid oversubscription.
+n_jobs = -1
+
+# Cached raw CV results (ignored by git)
+cache_dir = "results/cache"
