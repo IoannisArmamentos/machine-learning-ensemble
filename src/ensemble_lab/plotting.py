@@ -57,6 +57,35 @@ def plot_roc(curves: list[RocCurve], default_points: dict[str, tuple[float, floa
     return fig
 
 
+def plot_sweep(table, baselines: dict[str, float], title: str = "", show_std: bool = True,
+               label_prefix: str = "Bagging +", xlabel: str = "Number of base estimators"):
+    """macro-F1 vs ensemble size, one curve per base learner, and a dashed horizontal
+    line (same colour) for each single base learner. ``table`` has columns
+    base, n_estimators, macro_f1_mean, macro_f1_std (one dataset); the shaded band is
+    ± one standard deviation over the repetitions."""
+    fig, ax = plt.subplots(figsize=(8, 5))
+    for i, (base, g) in enumerate(table.groupby("base", sort=False)):
+        g = g.sort_values("n_estimators")
+        color = MODEL_COLORS.get(base)
+        ax.plot(g["n_estimators"], g["macro_f1_mean"], "-o", ms=3.5, color=color, lw=1.6,
+                label=f"{label_prefix} {base}")
+        if show_std:
+            ax.fill_between(g["n_estimators"], g["macro_f1_mean"] - g["macro_f1_std"],
+                            g["macro_f1_mean"] + g["macro_f1_std"], color=color, alpha=0.12, lw=0)
+        if base in baselines:
+            # same dash pattern, shifted per base learner: coinciding baselines stay visible
+            ax.axhline(baselines[base], ls=(4 * i, (4, 8)), lw=1.4, color=color,
+                       label=f"single {base} (Q1)")
+    ax.set_xticks(sorted(table["n_estimators"].unique()))
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel("macro-F1 (mean over 10 repetitions)")
+    ax.set_title(title)
+    ax.grid(alpha=0.3)
+    ax.legend(loc="center left", bbox_to_anchor=(1.02, 0.5), fontsize=9, handlelength=3.5)
+    fig.tight_layout()
+    return fig
+
+
 def save(fig, path: Path | str, dpi: int = 200) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
