@@ -51,6 +51,10 @@ def cache_key(**spec) -> str:
     return hashlib.sha256(blob).hexdigest()[:20]
 
 
+def is_cached(cache_dir: Path | str, key: str) -> bool:
+    return (Path(cache_dir) / f"{key}.joblib").exists()
+
+
 def cached(cache_dir: Path | str, key: str, compute: Callable[[], object], force: bool = False):
     """Return the cached object for ``key`` or compute, store and return it.
     ``force=True`` recomputes from scratch and overwrites the cache entry."""
