@@ -13,7 +13,7 @@ Logistic Regression on real (wine, breast_cancer, digits 8-vs-rest) and syntheti
 | Q2 | ROC analysis (breast_cancer) | ✅ done |
 | Q3 | Bagging with CART / kNN / SVM, 2–20 estimators | ✅ done |
 | Q4 | Random Subspace with CART / kNN / SVM, 2–20 estimators | ✅ done |
-| Q5 | Stacking | ⏳ |
+| Q5 | Stacking | ✅ done |
 | Q6 | Stacking on synthetic data vs `class_sep` | ⏳ |
 
 ## Evaluation protocol
@@ -64,6 +64,7 @@ python -m venv .venv
 .venv/bin/python -m ensemble_lab.experiments q2             # ROC analysis from cached Q1 results
 .venv/bin/python -m ensemble_lab.experiments q3 [--force]   # Bagging sweep (171 configurations)
 .venv/bin/python -m ensemble_lab.experiments q4 [--force]   # Random Subspace sweep + comparison with Q3
+.venv/bin/python -m ensemble_lab.experiments q5 [--force]   # Stacking (base learners reused from Q1)
 .venv/bin/jupyter lab notebooks/        # notebooks; FORCE_RECOMPUTE(_Q1) = True reruns from scratch
 ```
 

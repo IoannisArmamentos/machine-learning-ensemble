@@ -2,7 +2,7 @@
 
 Each driver evaluates its models with the shared CV engine and caches every
 (dataset, model) result. ``force=True`` recomputes everything from scratch.
-Usage from a shell:  python -m ensemble_lab.experiments {q1,q2,q3,q4} [--force]
+Usage from a shell:  python -m ensemble_lab.experiments {q1,q2,q3,q4,q5} [--force]
 """
 
 from __future__ import annotations
@@ -445,6 +445,127 @@ def write_sweep_comparison(subspace, bagging, q1_results, tables_dir: Path = TAB
     return comparison, summary, sig
 
 
+# --- Q5: stacking ----------------------------------------------------------------
+
+Q5_BASES = ("CART", "kNN", "SVM", "RandomForest")
+Q5_ORDER = Q5_BASES + ("Stacking",)
+
+
+def q5(config: Config | None = None, force: bool = False,
+       n_jobs: int | None = None) -> dict[str, list[CVResult]]:
+    """Stacking on {wine, breast_cancer, digits8} (300 outer fits). The four base learners
+    are taken from Q1 (identical configurations, cached); ``force`` recomputes only the
+    stacking results. Returns {dataset: [CART, kNN, SVM, RandomForest, Stacking]}."""
+    cfg = _config(config, n_jobs)
+    jobs = [(load_dataset(name), "Stacking", models.stacking(cfg.seed)) for name in REAL_DATASETS]
+    stacked = _evaluate_all(cfg, "q5", jobs, force)
+    base = q1(cfg)
+    return {name: [r for r in base[name] if r.model in Q5_BASES] + [st]
+            for name, st in zip(REAL_DATASETS, stacked)}
+
+
+def stack_methods(seed: int) -> pd.DataFrame:
+    """Prediction method that stack_method='auto' resolves to for each base learner
+    (first available of predict_proba, decision_function, predict), and the number of
+    meta-features it contributes per dataset. Determined without fitting; a test checks
+    it against the fitted StackingClassifier.stack_method_."""
+    st = models.stacking(seed)
+    rows = []
+    for name, est in st.estimators:
+        method = next(m for m in ("predict_proba", "decision_function", "predict")
+                      if hasattr(est, m))
+        row = {"base": name, "method": method}
+        for ds_name in REAL_DATASETS:
+            k = len(np.unique(load_dataset(ds_name).y))
+            row[f"meta_features_{ds_name}"] = 1 if (k == 2 or method == "predict") else k
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def meta_feature_influence(seed: int) -> pd.DataFrame:
+    """DIAGNOSTIC ONLY (not part of the evaluation): fit the stacking model once on each
+    full dataset and report, per base learner, the meta-learner's mean |coefficient|, the
+    standard deviation of that base learner's inner out-of-fold meta-features, and their
+    product as a rough measure of influence. Used to interpret the Q5 results."""
+    from sklearn.base import clone
+    from sklearn.model_selection import StratifiedKFold, cross_val_predict
+
+    rows = []
+    for name in REAL_DATASETS:
+        ds = load_dataset(name)
+        st = models.stacking(seed).fit(ds.X, ds.y)
+        coef = st.final_estimator_.coef_
+        start = 0
+        for (base, est), method in zip(st.estimators, st.stack_method_):
+            z = cross_val_predict(clone(est), ds.X, ds.y, cv=StratifiedKFold(5), method=method)
+            z = z[:, 1:] if (method == "predict_proba" and z.shape[1] == 2) else z.reshape(len(ds.y), -1)
+            cols = slice(start, start + z.shape[1])
+            start += z.shape[1]
+            mean_abs = float(np.abs(coef[:, cols]).mean())
+            rows.append({"dataset": name, "base": base, "method": method,
+                         "n_meta_features": z.shape[1], "mean_abs_coef": mean_abs,
+                         "meta_feature_sd": float(z.std()),
+                         "influence": mean_abs * float(z.std())})
+    return pd.DataFrame(rows)
+
+
+def q5_table(results: list[CVResult]) -> pd.DataFrame:
+    t = summary_table(results).drop(columns=["dataset"])
+    t["rank_macro"] = t["macro_f1_mean"].rank(ascending=False, method="min").astype(int)
+    return t
+
+
+def q5_significance(results: list[CVResult], alpha: float = 0.05) -> pd.DataFrame:
+    """Stacking vs each of the four base learners on the 100 paired fold macro-F1 values
+    (corrected repeated-CV t-test, Holm over the 4 comparisons). ``is_best_base`` marks
+    the base learner with the highest mean macro-F1 (chosen post hoc)."""
+    by = {r.model: r for r in results}
+    st = by["Stacking"]
+    scores = {m: by[m].fold_scores() for m in Q5_ORDER}
+    for m in Q5_BASES:
+        if by[m].meta["splits_hash"] != st.meta["splits_hash"]:
+            raise RuntimeError("comparison requires identical CV splits")
+    df = compare_best_vs_rest(scores, "Stacking", fold_size_ratio(st.folds), alpha)
+    means = {m: by[m].summary()["macro_f1_mean"] for m in Q5_BASES}
+    best = max(means, key=means.get)
+    df = df.rename(columns={"best": "model", "mean_diff": "mean_diff_stacking_minus_other"})
+    df["model"] = "Stacking"
+    df["is_best_base"] = df["other"] == best
+    return df
+
+
+def write_q5_outputs(results: dict[str, list[CVResult]], seed: int,
+                     tables_dir: Path = TABLES_DIR, figures_dir: Path = FIGURES_DIR) -> dict:
+    tables_dir.mkdir(parents=True, exist_ok=True)
+    tables, sigs, figs = [], [], {}
+    for name, res in results.items():
+        t = q5_table(res).assign(dataset=name)
+        tables.append(t)
+        sigs.append(q5_significance(res).assign(dataset=name))
+        fig = plotting.plot_bars(t, title=f"{name} — Stacking vs its base learners",
+                                 order=list(Q5_ORDER))
+        plotting.save(fig, figures_dir / f"q5_stacking_{name}.png")
+        figs[name] = fig
+    table = pd.concat(tables, ignore_index=True)
+    table = table[["dataset"] + [c for c in table.columns if c != "dataset"]]
+    sig = pd.concat(sigs, ignore_index=True)
+    sig = sig[["dataset"] + [c for c in sig.columns if c != "dataset"]]
+    methods = stack_methods(seed)
+    table.to_csv(tables_dir / "q5_stacking_results.csv", index=False)
+    sig.to_csv(tables_dir / "q5_significance.csv", index=False)
+    methods.to_csv(tables_dir / "q5_stack_methods.csv", index=False)
+    fmt = pd.concat([q1_formatted(t.drop(columns=["rank_macro"])).assign(
+        dataset=t["dataset"].iloc[0]) for t in tables], ignore_index=True)
+    (tables_dir / "q5_stacking_results.md").write_text(
+        to_markdown(fmt[["dataset"] + [c for c in fmt.columns if c != "dataset"]]))
+    (tables_dir / "q5_significance.md").write_text(to_markdown(sig.assign(
+        mean_diff_stacking_minus_other=sig["mean_diff_stacking_minus_other"].map("{:+.4f}".format),
+        t=sig["t"].map("{:.3f}".format), p=sig["p"].map("{:.3g}".format),
+        p_holm=sig["p_holm"].map("{:.3g}".format))))
+    (tables_dir / "q5_stack_methods.md").write_text(to_markdown(methods))
+    return figs
+
+
 def fingerprints(results: dict[str, list[CVResult]]) -> dict[tuple[str, str], str]:
     """Deterministic fingerprint per (dataset, model); times excluded."""
     return {(r.dataset, r.model): r.fingerprint() for res in results.values() for r in res}
@@ -452,13 +573,22 @@ def fingerprints(results: dict[str, list[CVResult]]) -> dict[tuple[str, str], st
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if not args or args[0] not in ("q1", "q2", "q3", "q4"):
-        sys.exit("usage: python -m ensemble_lab.experiments {q1,q2,q3,q4} [--force]")
+    if not args or args[0] not in ("q1", "q2", "q3", "q4", "q5"):
+        sys.exit("usage: python -m ensemble_lab.experiments {q1,q2,q3,q4,q5} [--force]")
     if args[0] == "q1":
         res = q1(force="--force" in args)
         write_q1_tables(res)
         for name, r in res.items():
             print(f"\n== {name} ==\n{q1_formatted(q1_table(r)).to_string(index=False)}")
+    elif args[0] == "q5":
+        import matplotlib
+        matplotlib.use("Agg")
+        res = q5(force="--force" in args)
+        write_q5_outputs(res, load_config().seed)
+        for name, r in res.items():
+            print(f"\n== {name} ==\n{q1_formatted(q5_table(r)).to_string(index=False)}")
+            print("warnings:", r[-1].meta["warnings"] or "none")
+        print(stack_methods(load_config().seed).to_string(index=False))
     elif args[0] == "q4":
         import matplotlib
         matplotlib.use("Agg")
