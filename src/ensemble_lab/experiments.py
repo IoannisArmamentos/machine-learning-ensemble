@@ -2,7 +2,7 @@
 
 Each driver evaluates its models with the shared CV engine and caches every
 (dataset, model) result. ``force=True`` recomputes everything from scratch.
-Usage from a shell:  python -m ensemble_lab.experiments {q1,q2,q3,q4,q5} [--force]
+Usage from a shell:  python -m ensemble_lab.experiments {q1,q2,q3,q4,q5,q6} [--force]
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from sklearn.datasets import make_classification
 from . import models, plotting, roc
 from .cache import cache_key, cached, is_cached
 from .config import PROJECT_ROOT, Config, load_config
-from .data import REAL_DATASETS, load_dataset
+from .data import CLASS_SEPS, REAL_DATASETS, load_dataset, make_synthetic, synthetic_seeds
 from .evaluation import CVResult, run_repeated_cv, summary_table
 from .stats import compare_best_vs_rest, corrected_repeated_cv_ttest, fold_size_ratio, holm
 
@@ -566,20 +566,162 @@ def write_q5_outputs(results: dict[str, list[CVResult]], seed: int,
     return figs
 
 
-def fingerprints(results: dict[str, list[CVResult]]) -> dict[tuple[str, str], str]:
+# --- Q6: stacking on synthetic data ------------------------------------------------
+
+
+def synthetic_jobs(seed: int, class_seps=CLASS_SEPS) -> list[tuple]:
+    """(dataset, model_name, estimator) for the Q5 stacking model and its four base
+    learners on every synthetic dataset: len(class_seps) x 5 generator seeds x 5 models."""
+    jobs = []
+    for sep in class_seps:
+        for rs in synthetic_seeds(seed):
+            ds = make_synthetic(sep, rs)
+            jobs += [(ds, name, est) for name, est in models.q5_models(seed).items()]
+    return jobs
+
+
+def q6(config: Config | None = None, force: bool = False, n_jobs: int | None = None,
+       class_seps=CLASS_SEPS) -> dict[tuple[float, int], list[CVResult]]:
+    """Stacking and its base learners on 25 make_classification datasets (5 class_sep
+    values x 5 generator seeds); CV and model seed = config seed. Returns
+    {(class_sep, generator_seed): [CART, kNN, SVM, RandomForest, Stacking]}.
+    ``class_seps`` exists for fast tests; the assignment uses the default five values."""
+    cfg = _config(config, n_jobs)
+    jobs = synthetic_jobs(cfg.seed, class_seps)
+    flat = _evaluate_all(cfg, "q6", jobs, force)
+    out: dict[tuple[float, int], list[CVResult]] = {}
+    for (ds, _, _), r in zip(jobs, flat):
+        out.setdefault((ds.spec["class_sep"], ds.spec["random_state"]), []).append(r)
+    return out
+
+
+def q6_table(results: dict[tuple[float, int], list[CVResult]]) -> pd.DataFrame:
+    """Long table: one row per (class_sep, generator seed, model), with the model's
+    macro-F1 rank within its dataset."""
+    parts = []
+    for (sep, rs), res in results.items():
+        t = summary_table(res)
+        t.insert(0, "class_sep", sep)
+        t.insert(1, "random_state", rs)
+        t["rank_macro"] = t["macro_f1_mean"].rank(ascending=False, method="min").astype(int)
+        parts.append(t)
+    return pd.concat(parts, ignore_index=True)
+
+
+def q6_by_class_sep(table: pd.DataFrame) -> pd.DataFrame:
+    """Per (class_sep, model): mean over the datasets of each dataset's mean macro-F1 (the
+    plotted value), its standard deviation / range across the datasets, the mean
+    within-dataset sd over repetitions, and rank statistics."""
+    g = table.groupby(["class_sep", "model"], sort=False)
+    return pd.DataFrame({
+        "macro_f1_mean": g["macro_f1_mean"].mean(),
+        "macro_f1_sd_datasets": g["macro_f1_mean"].std(ddof=1),
+        "macro_f1_min": g["macro_f1_mean"].min(),
+        "macro_f1_max": g["macro_f1_mean"].max(),
+        "macro_f1_sd_repetitions_mean": g["macro_f1_std"].mean(),
+        "micro_f1_mean": g["micro_f1_mean"].mean(),
+        "mean_rank": g["rank_macro"].mean(),
+        "datasets_ranked_first": g["rank_macro"].apply(lambda r: int((r == 1).sum())),
+        "n_datasets": g.size(),
+        "fit_predict_time_s": g["fit_predict_time_s"].sum(),
+    }).reset_index()
+
+
+def q6_formatted(by_sep: pd.DataFrame) -> pd.DataFrame:
+    """Report-style table: one row per class_sep, 'mean ± sd across datasets' per model."""
+    rows = []
+    for sep, g in by_sep.groupby("class_sep", sort=False):
+        g = g.set_index("model")
+        row = {"class_sep": sep}
+        for m in Q5_ORDER:
+            row[m] = f"{g.loc[m, 'macro_f1_mean']:.4f} ± {g.loc[m, 'macro_f1_sd_datasets']:.4f}"
+        best = g.loc[list(Q5_BASES), "macro_f1_mean"].idxmax()
+        diff = g.loc["Stacking", "macro_f1_mean"] - g.loc[best, "macro_f1_mean"]
+        row["Stacking − best base"] = f"{diff:+.4f} ({best})"
+        row["Stacking ranked 1st"] = (f"{g.loc['Stacking', 'datasets_ranked_first']}"
+                                      f"/{g.loc['Stacking', 'n_datasets']}")
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def q6_significance(results: dict[tuple[float, int], list[CVResult]],
+                    alpha: float = 0.05) -> pd.DataFrame:
+    """Per dataset: Stacking vs each base learner (as in Q5: corrected repeated-CV t-test
+    on the 100 paired fold macro-F1 values, Holm over the 4 comparisons of that dataset)."""
+    parts = []
+    for (sep, rs), res in results.items():
+        s = q5_significance(res, alpha)
+        s.insert(0, "class_sep", sep)
+        s.insert(1, "random_state", rs)
+        parts.append(s)
+    return pd.concat(parts, ignore_index=True)
+
+
+def q6_significance_summary(sig: pd.DataFrame) -> pd.DataFrame:
+    """Per (class_sep, base learner): mean Stacking − base difference over the datasets and
+    the number of datasets on which Stacking is significantly better / worse. The extra
+    row 'best base (per dataset)' compares Stacking with each dataset's own best base."""
+    d = "mean_diff_stacking_minus_other"
+    best = sig[sig["is_best_base"]].assign(other="best base (per dataset)")
+    both = pd.concat([sig, best], ignore_index=True)
+    both = both.assign(better=both["significant"] & (both[d] > 0),
+                       worse=both["significant"] & (both[d] < 0))
+    g = both.groupby(["class_sep", "other"], sort=False)
+    out = pd.DataFrame({
+        "mean_diff": g[d].mean(), "min_diff": g[d].min(), "max_diff": g[d].max(),
+        "stacking_sig_better": g["better"].sum(), "stacking_sig_worse": g["worse"].sum(),
+        "n_datasets": g.size(),
+    }).reset_index()
+    return out.sort_values("class_sep", kind="stable", ignore_index=True)
+
+
+def write_q6_outputs(results: dict[tuple[float, int], list[CVResult]],
+                     tables_dir: Path = TABLES_DIR, figures_dir: Path = FIGURES_DIR):
+    tables_dir.mkdir(parents=True, exist_ok=True)
+    table = q6_table(results)
+    by_sep = q6_by_class_sep(table)
+    sig = q6_significance(results)
+    summ = q6_significance_summary(sig)
+    table.to_csv(tables_dir / "q6_results.csv", index=False)
+    by_sep.to_csv(tables_dir / "q6_by_class_sep.csv", index=False)
+    sig.to_csv(tables_dir / "q6_significance.csv", index=False)
+    summ.to_csv(tables_dir / "q6_significance_summary.csv", index=False)
+    (tables_dir / "q6_by_class_sep.md").write_text(to_markdown(q6_formatted(by_sep)))
+    (tables_dir / "q6_significance_summary.md").write_text(to_markdown(summ.assign(**{
+        c: summ[c].map("{:+.4f}".format) for c in ("mean_diff", "min_diff", "max_diff")})))
+    n = int(by_sep["n_datasets"].iloc[0])
+    fig = plotting.plot_lines(
+        by_sep, order=list(Q5_ORDER),
+        title=f"Synthetic data — macro-F1 vs class_sep (mean over {n} datasets per class_sep)")
+    plotting.save(fig, figures_dir / "q6_synthetic_class_sep.png")
+    return fig
+
+
+def fingerprints(results: dict) -> dict[tuple[str, str], str]:
     """Deterministic fingerprint per (dataset, model); times excluded."""
     return {(r.dataset, r.model): r.fingerprint() for res in results.values() for r in res}
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if not args or args[0] not in ("q1", "q2", "q3", "q4", "q5"):
-        sys.exit("usage: python -m ensemble_lab.experiments {q1,q2,q3,q4,q5} [--force]")
+    if not args or args[0] not in ("q1", "q2", "q3", "q4", "q5", "q6"):
+        sys.exit("usage: python -m ensemble_lab.experiments {q1,q2,q3,q4,q5,q6} [--force]")
     if args[0] == "q1":
         res = q1(force="--force" in args)
         write_q1_tables(res)
         for name, r in res.items():
             print(f"\n== {name} ==\n{q1_formatted(q1_table(r)).to_string(index=False)}")
+    elif args[0] == "q6":
+        import matplotlib
+        matplotlib.use("Agg")
+        res = q6(force="--force" in args)
+        write_q6_outputs(res)
+        with pd.option_context("display.width", 250):
+            print(q6_formatted(q6_by_class_sep(q6_table(res))).to_string(index=False))
+            print(q6_significance_summary(q6_significance(res)).to_string(index=False))
+        warn = {r.dataset: r.meta["warnings"] for rs in res.values() for r in rs
+                if r.meta["warnings"]}
+        print("warnings:", warn or "none")
     elif args[0] == "q5":
         import matplotlib
         matplotlib.use("Agg")

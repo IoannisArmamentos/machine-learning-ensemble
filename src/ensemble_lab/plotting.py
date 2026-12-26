@@ -109,6 +109,27 @@ def plot_bars(table, title: str = "", order=None):
     return fig
 
 
+def plot_lines(table, title: str = "", order=None, xlabel: str = "class_sep"):
+    """Mean macro-F1 vs class_sep, one line per model. ``table`` has columns class_sep,
+    model, macro_f1_mean and macro_f1_sd_datasets (one row per class_sep and model); the
+    error bars are ± one standard deviation across the datasets sharing a class_sep."""
+    fig, ax = plt.subplots(figsize=(8, 5))
+    names = order or list(dict.fromkeys(table["model"]))
+    for model in names:
+        g = table[table["model"] == model].sort_values("class_sep")
+        ax.errorbar(g["class_sep"], g["macro_f1_mean"], yerr=g["macro_f1_sd_datasets"],
+                    fmt="-o", ms=4.5, lw=2.2 if model == "Stacking" else 1.6, capsize=3,
+                    elinewidth=0.9, color=MODEL_COLORS.get(model), label=model)
+    ax.set_xticks(sorted(table["class_sep"].unique()))
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel("macro-F1 (mean over datasets; bars: ± sd across datasets)")
+    ax.set_title(title)
+    ax.grid(alpha=0.3)
+    ax.legend(loc="center left", bbox_to_anchor=(1.02, 0.5), fontsize=9)
+    fig.tight_layout()
+    return fig
+
+
 def save(fig, path: Path | str, dpi: int = 200) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
