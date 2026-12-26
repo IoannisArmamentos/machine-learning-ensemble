@@ -86,6 +86,29 @@ def plot_sweep(table, baselines: dict[str, float], title: str = "", show_std: bo
     return fig
 
 
+def plot_bars(table, title: str = "", order=None):
+    """Bar chart of mean macro-F1 with ± one standard deviation error bars, zero baseline.
+    ``table`` has columns model, macro_f1_mean, macro_f1_std. Each bar is labelled with
+    its value so that differences hidden by the zero-based axis can still be read."""
+    t = table.set_index("model").loc[order] if order else table.set_index("model")
+    fig, ax = plt.subplots(figsize=(7.5, 4.8))
+    x = range(len(t))
+    ax.bar(x, t["macro_f1_mean"], width=0.6, color=[MODEL_COLORS.get(m) for m in t.index],
+           yerr=t["macro_f1_std"], capsize=5, error_kw={"elinewidth": 1.2, "ecolor": "0.2"},
+           edgecolor="white", linewidth=2)
+    for xi, (m, s) in zip(x, zip(t["macro_f1_mean"], t["macro_f1_std"])):
+        ax.text(xi, m + s + 0.015, f"{m:.4f}\n± {s:.4f}", ha="center", va="bottom", fontsize=9)
+    ax.set_xticks(list(x), t.index)
+    ax.set_ylim(0, 1.12)
+    ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
+    ax.set_ylabel("macro-F1 (mean ± sd over 10 repetitions)")
+    ax.set_title(title)
+    ax.grid(axis="y", alpha=0.3)
+    ax.set_axisbelow(True)
+    fig.tight_layout()
+    return fig
+
+
 def save(fig, path: Path | str, dpi: int = 200) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
